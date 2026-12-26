@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>CPR 周额度</title>
+<style>
+  :root { color-scheme: light dark; font: 13px/1.55 system-ui }
+  body { max-width: 460px; margin: 32px auto; padding: 0 16px }
+  h1 { font-size: 17px }
+  input,button { box-sizing:border-box; width:100%; padding:7px; font:inherit; margin:5px 0 15px; border:1px solid GrayText; border-radius:6px }
+  button { background:Highlight; color:HighlightText; cursor:pointer }
+
+</style>
+<h1>CPR 连接设置</h1>
+<p>设置保存在 Orca 密钥库，连接后可直接关闭标签页，无需保存文件。只填写插件专用只读令牌，请勿使用 Client Key、管理员凭据或登录会话。</p>
+<label>CPR 服务地址<input id="address" type="url" placeholder="https://cpr.example.org" autocomplete="off"></label>
+<label>专用只读令牌<input id="token" type="password" autocomplete="new-password" spellcheck="false"></label>
+<button disabled>保存并连接</button>
+<output role="status"></output>
+<script>
+const address = document.querySelector('#address')
+const token = document.querySelector('#token')
+const button = document.querySelector('button')
+const statusText = document.querySelector('output')
+async function request(name, input) {
+  button.disabled = true
+  try {
+    const result = await orca.plugin.request(name, input)
+    if ('address' in result) {
+      address.value = result.address
+    }
+    statusText.textContent = result.message
+  } catch {
+    statusText.textContent = '无法联系插件，请检查插件授权'
+  } finally {
+    button.disabled = false
+  }
+}
+button.onclick = () => {
+  const value = token.value
+  token.value = ''
+  request('quota.save', { address: address.value.trim(), token: value })
+}
+// Signal editor readiness without using document contents as configuration.
+orca.document.get().then(() => request('quota.settings', {})).catch(() => {
+  statusText.textContent = '无法初始化连接设置'
+})
+</script>
+</html>

@@ -1,0 +1,61 @@
+// Run with Node 24 and OpenSSL. Trust the ephemeral certificate in this process only.
+import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createServer } from 'node:https'
+import { setDefaultCACertificates } from 'node:tls'
+import { once } from 'node:events'
+import assert from 'node:assert/strict'
+import activate from '../plugin/worker.mjs'
+import { fixture } from './fixture.mjs'
+
+function certificate() {
+  const dir = mkdtempSync(join(tmpdir(), 'cpr-test-'))
+  try {
+    execFileSync('openssl', ['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
+      '-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1',
+      '-keyout','key.pem','-out','cert.pem'], { cwd:dir, stdio:'ignore' })
+    return { key:readFileSync(join(dir,'key.pem')), cert:readFileSync(join(dir,'cert.pem')) }
+  } finally {
+    rmSync(dir,{recursive:true})
+  }
+}
+
+const tls = certificate()
+setDefaultCACertificates([tls.cert.toString()])
+const token = randomUUID()
+const requests = []
+const server = createServer(tls,(req,res)=>{
+  const authorized = req.headers.authorization === 'Bearer '+token
+  requests.push([req.method,req.url,authorized,!!req.headers.cookie])
+  res.writeHead(authorized ? 200 : 401,{'Content-Type':'application/json'})
+  res.end(authorized ? JSON.stringify(fixture(Date.now())) : '')
+})
+server.listen(0,'127.0.0.1')
+await once(server,'listening')
+const address = 'https://127.0.0.1:'+server.address().port
+let saved, save
+const full = Promise.withResolvers()
+const denied = Promise.withResolvers()
+const deadline = setTimeout(()=>{ throw Error('No expected status update') },5000)
+activate({
+  panels:{handle:(k,f)=>{if(k==='quota.save') save=f}},
+  secrets:{get:async()=>saved,set:async(_,value)=>{saved=value}},
+  storage:{get:async()=>null,set:async()=>{},delete:async()=>{}},
+  host:{call:async(method,p)=>{
+    if(method==='secrets.protection') return {status:'os-keyring'}
+    if(p.id==='q7' && p.visible && p.text.includes('0%')) full.resolve()
+    if(p.text.includes('401')) denied.resolve()
+  }}
+})
+await save({address,token})
+await full.promise
+await save({address,token:randomUUID()})
+await denied.promise
+clearTimeout(deadline)
+server.close()
+server.closeAllConnections()
+assert.deepEqual(requests,[true,false].map(ok=>['GET','/v1/accounts/weekly-quota',ok,false]))
+console.log('HTTPS loopback passed: 200, 401, two GETs, no cookies')

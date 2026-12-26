@@ -1,0 +1,252 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { setImmediate as flush } from 'node:timers/promises'
+import { fixture } from './fixture.mjs'
+import { items, snapshot } from '../plugin/quota.mjs'
+import activate from '../plugin/worker.mjs'
+
+const now = Date.parse('2026-12-26T15:00:00Z')
+const empty = { openai: [], xai: [] }
+const config = () => ({ address:'https://example.invalid', token:randomUUID() })
+
+test('five independent items, local tooltip, stable through reorder and absence', () => {
+  const data = fixture(now)
+  const first = snapshot(data, empty)
+  const view = items(first.rows, now)
+  assert.deepEqual(view.map(v => v.text), [
+    '#1 82% 5天','#2 46% 2天','#3 12% 3小时','#1 68% 4天','#2 0% 45分'
+  ])
+  assert.deepEqual(view.map(v => v.tone), ['neutral','neutral','warning','neutral','danger'])
+  view.forEach(({tooltip},i) => {
+    assert.ok(tooltip.includes(data.accounts[i].name))
+    assert.match(tooltip,/已启用/)
+    assert.doesNotMatch(tooltip,/凭据|凭证|ready/)
+    assert.match(tooltip,/│ 重置 \d{4}-\d\d-\d\d\s\d\d:\d\d:\d\d/)
+    assert.doesNotMatch(tooltip,/可用|小时|45分|到期|限流|Codex #|Grok #|账号未触顶|\n/)
+  })
+  data.accounts.reverse()
+  assert.deepEqual(snapshot(data,first.numbers),first)
+  data.accounts.pop()
+  assert.equal(snapshot(data,first.numbers).rows[0].number,2)
+})
+
+test('null window and independent nulls, zero, reset without new observation', () => {
+  const data = fixture(now)
+  data.accounts[0].weekly = null
+  data.accounts[1].weekly.usedPercent = null
+  data.accounts[2].weekly.resetAtMs = null
+  data.accounts[3].weekly.observedAtMs = null
+  data.accounts[3].plan = null
+  data.accounts[3].limitReached = null
+  const {rows} = snapshot(data, empty)
+  assert.deepEqual(items(rows,now).map(v => v.text),[
+    '#1 — —','#2 — 2天','#3 12% —','#1 68% 4天','#2 0% 45分'
+  ])
+  assert.equal(items(rows,now+45*60000)[4].text,'#2 — 待更新')
+  assert.throws(()=>snapshot({accounts:[rows[0],rows[0]]},empty))
+})
+
+function host(t, saved, protection = 'os-keyring') {
+  t.mock.timers.enable({apis:['Date','setInterval','setTimeout'], now})
+  const handlers = {}, bar = {}, calls = [], store = {}
+  let secret = saved && JSON.stringify({ ...saved, scope: randomUUID() })
+  let reply = () => Response.json(fixture(Date.now()))
+  t.mock.method(globalThis,'fetch',async (url,options) => {
+    calls.push({url,options})
+    return reply(options)
+  })
+  t.mock.method(AbortSignal,'timeout',ms => {
+    const c = new AbortController()
+    setTimeout(()=>c.abort(),ms)
+    return c.signal
+  })
+  activate({
+    panels:{handle:(k,f)=>handlers[k]=f},
+    host:{call:async (method,p)=>{
+      if(method==='secrets.protection') return {status:protection}
+      assert.equal(method,'statusBar.update')
+      bar[p.id]=p
+    }},
+    secrets:{get:async ()=>secret, set:async (_,v)=>{secret=v}},
+    storage:{get:async k=>store[k],set:async (k,v)=>{store[k]=v},delete:async k=>{delete store[k]}}
+  })
+  return {calls,bar,store,handlers,reply:f=>{reply=f},tick:async ms=>{t.mock.timers.tick(ms);await flush()}}
+}
+
+test('one worker, three panel contexts, one GET per five minutes even on reset', async t=>{
+  const c = config()
+  const h = host(t,c)
+  h.reply(()=>{
+    const data = fixture(now)
+    data.accounts[0].weekly.resetAtMs = now+60000
+    return Response.json(data)
+  })
+  await flush()
+  assert.deepEqual(['title','q1','q2','q3','q4','q5','q6','q7'].map(id=>h.bar[id].text),
+    ['周额度剩余','Codex','#1 82% 1分','#2 46% 2天','#3 12% 3小时','Grok','#1 68% 4天','#2 0% 45分'])
+  for(const workspace of ['a','b','c','a']) {
+    const settings = await h.handlers['quota.settings']({}, {workspace})
+    assert.equal(settings.address,c.address)
+    assert.ok(!JSON.stringify(h.bar).includes(c.token))
+    assert.ok(!JSON.stringify(settings).includes(c.token))
+    await h.tick(60000)
+    assert.match(h.bar.q2.text,/待更新/)
+    assert.match(h.bar.q7.tooltip,/团队备用/)
+  }
+  assert.equal(h.calls.length,1)
+  const {url,options} = h.calls[0]
+  assert.equal(url,c.address+'/v1/accounts/weekly-quota')
+  assert.equal(options.headers.Authorization,'Bearer '+c.token)
+  assert.equal(options.redirect,'error')
+  assert.equal(options.credentials,'omit')
+  await h.tick(60000)
+  assert.equal(h.calls.length,2)
+  assert.ok(!JSON.stringify(h.store).includes(c.token))
+})
+
+test('401 clears snapshot, no fallback or retry until explicit save',async t=>{
+  const h=host(t,config())
+  await flush()
+  h.reply(()=>new Response(null,{status:401}))
+  await h.tick(300000)
+  assert.match(h.bar.title.text,/401.*专用只读令牌/)
+  assert.equal(h.bar.q2.visible,false)
+  await h.tick(3600000)
+  assert.equal(h.calls.length,2)
+  h.reply(()=>Response.json({accounts:[]}))
+  await h.handlers['quota.save'](config())
+  await flush()
+  assert.match(h.bar.title.text,/暂无账号/)
+})
+
+test('15s timeout, stale snapshot, exponential backoff and recovery',async t=>{
+  const h=host(t,config())
+  await flush()
+  h.reply(({signal})=>new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason))))
+  await h.tick(300000)
+  await h.tick(15000)
+  assert.match(h.bar.title.text,/过期/)
+  assert.match(h.bar.q2.text,/82%/)
+  assert.match(h.bar.q2.tooltip,/超时/)
+  h.reply(()=>{throw Error('offline')})
+  await h.tick(599999)
+  assert.equal(h.calls.length,2)
+  await h.tick(1)
+  assert.match(h.bar.q2.tooltip,/刷新失败/)
+  h.reply(()=>Response.json(fixture(Date.now())))
+  await h.tick(1199999)
+  assert.equal(h.calls.length,3)
+  await h.tick(1)
+  assert.doesNotMatch(h.bar.title.text,/过期/)
+  await h.tick(300000)
+  assert.equal(h.calls.length,5)
+})
+
+test('identity and origin changes discard late snapshots and numbering',async t=>{
+  const h=host(t)
+  await flush()
+  const c=config()
+  for(const address of ['http://example.invalid','https://user@example.invalid','https://example.invalid/a']) {
+    await h.handlers['quota.save']({...c,address})
+  }
+  assert.equal(h.calls.length,0)
+  await h.handlers['quota.save'](c)
+  await flush()
+  let finish
+  h.reply(()=>new Promise(resolve=>{finish=resolve}))
+  await h.tick(300000)
+  h.reply(()=>Response.json({accounts:[]}))
+  await h.handlers['quota.save'](config())
+  finish(Response.json(fixture(now)))
+  await flush()
+  assert.equal(h.bar.q7.visible,false)
+  assert.match(h.bar.title.text,/暂无账号/)
+  assert.equal(h.store.numbers,undefined)
+  await h.handlers['quota.save']({...c,address:'https://second.invalid'})
+  assert.match(h.calls.at(-1).url,/second.invalid/)
+})
+
+test('unavailable protection blocks saving and fetching',async t=>{
+  const h=host(t,config(),'unavailable')
+  await flush()
+  assert.match(h.bar.title.text,/不可用/)
+  assert.match((await h.handlers['quota.save'](config())).message,/不可用/)
+  assert.equal(h.calls.length,0)
+})
+
+test('15% threshold, partial remainder, unknown and account-level limit',()=>{
+  const data = fixture(now)
+  for (const [i,used] of [85,85.1,99.9,null,10].entries()) data.accounts[i].weekly.usedPercent=used
+  const view = items(snapshot(data,empty).rows,now)
+  assert.deepEqual(view.map(item=>item.tone),['neutral','warning','warning','neutral','neutral'])
+  assert.match(view[2].text,/<1%/)
+  assert.match(view[4].text,/90%/)
+  assert.match(view[4].tooltip,/账号已触顶/)
+})
+
+test('single provider hides unused slots, empty snapshot hides all groups',async t=>{
+  const h=host(t,config())
+  h.reply(()=>Response.json({accounts:fixture(now).accounts.slice(3)}))
+  await flush()
+  assert.equal(h.bar.q1.text,'Grok')
+  assert.equal(h.bar.q4.visible,false)
+  assert.equal(h.bar.q7.visible,false)
+  h.reply(()=>Response.json({accounts:[]}))
+  await h.tick(300000)
+  assert.equal(h.bar.q1.visible,false)
+  assert.ok(Object.entries(h.bar).every(([id,item]) => item.visible === (id === 'title')))
+})
+
+test('empty provider names have stable fallbacks until the next named snapshot', async t=>{
+  const h = host(t,config())
+  const data = fixture(now)
+  for (const [i,a] of data.accounts.slice(0,4).entries()) {
+    a.id = 'acct_sample_abcdef'+i
+    a.name = ['', '   ', '\u200b', '\t'][i]
+  }
+  h.reply(()=>Response.json(data))
+  await flush()
+  for (let i=0;i<3;i++) {
+    const tooltip = h.bar['q'+(i+2)].tooltip
+    assert.ok(tooltip.startsWith('Codex #'+(i+1)+'（未命名） · ID …bcdef'+i))
+    assert.ok(!tooltip.includes('acct_sample'))
+  }
+  assert.match(h.bar.q6.tooltip,/^Grok #1（未命名）/)
+  assert.match(h.bar.q7.tooltip,/^团队备用/)
+  data.accounts[0].name = '  主力开发  '
+  data.accounts.reverse()
+  await h.tick(300000)
+  assert.match(h.bar.q2.tooltip,/^主力开发 · /)
+  assert.doesNotMatch(h.bar.q2.tooltip,/未命名|ID …/)
+})
+
+test('credential problems remain visible',()=>{
+  const data = fixture(now)
+  data.accounts[0].credentialState = 'expired'
+  assert.match(items(snapshot(data,empty).rows,now)[0].tooltip,/凭据 expired/)
+})
+
+test('name takes precedence over email, fallback stays out of storage',async t=>{
+  const h=host(t,config())
+  const data=fixture(now)
+  const [named,blank,missing,spaces]=data.accounts
+  named.email='private@example.invalid'
+  blank.name='  '
+  blank.email='  work@example.invalid '
+  missing.name=''
+  missing.email=null
+  spaces.name=''
+  spaces.email='  '
+  h.reply(()=>Response.json(data))
+  await flush()
+  assert.match(h.bar.q2.tooltip,/^主力开发/)
+  assert.doesNotMatch(h.bar.q2.tooltip,/example.invalid/)
+  assert.match(h.bar.q3.tooltip,/^work@example\.invalid · /)
+  assert.match(h.bar.q4.tooltip,/未命名/)
+  assert.match(h.bar.q6.tooltip,/未命名/)
+  assert.doesNotMatch(JSON.stringify(h.store),/example.invalid/)
+  assert.doesNotMatch(h.bar.q3.text,/example.invalid/)
+  blank.email=42
+  assert.throws(()=>snapshot(data,empty))
+})

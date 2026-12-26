@@ -1,0 +1,31 @@
+{
+  "manifestVersion": 2,
+  "id": "cpr-quota",
+  "name": "CPR 周额度",
+  "version": "0.1.5",
+  "description": "按账号展示 Codex 和 Grok 的周剩余额度与重置时间。",
+  "engines": { "orca": ">=1.4.300" },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "plugin/worker.mjs",
+  "capabilities": [{ "kind": "secrets:own" }, { "kind": "storage:own" }],
+  "contributes": {
+    "customEditors": [{
+      "id": "connection", "title": "CPR 连接设置", "entry": "settings.html",
+      "extensions": [".cpr-quota-setup"], "frame": "isolated"
+    }],
+    "newFiles": [{
+      "id": "configure", "title": "CPR 连接设置", "extension": ".cpr-quota-setup"
+    }],
+    "statusBarItems": [
+      { "id": "title", "alignment": "left", "text": "周额度剩余" },
+      { "id": "q1", "alignment": "left", "text": "…" },
+      { "id": "q2", "alignment": "left", "text": "…" },
+      { "id": "q3", "alignment": "left", "text": "…" },
+      { "id": "q4", "alignment": "left", "text": "…" },
+      { "id": "q5", "alignment": "left", "text": "…" },
+      { "id": "q6", "alignment": "left", "text": "…" },
+      { "id": "q7", "alignment": "left", "text": "…" }
+    ]
+  }
+}
