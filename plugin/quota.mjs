@@ -47,6 +47,33 @@ function countdown(ms) {
 const clean = s => s.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim()
 const label = s => clean(s).slice(0, 42)
 
+const modes = { default: '跟随客户端', disabled: '禁用加速', enabled: 'Fast', ultrafast: 'Ultrafast' }
+
+export function groupSnapshot({ groups }) {
+  const ids = new Set()
+  const rows = groups.map(({ id, name, enabled, fastMode }) => {
+    if (typeof id !== 'string' || !id || ids.has(id) || typeof name !== 'string' ||
+        typeof enabled !== 'boolean' || typeof fastMode !== 'string' || !Object.hasOwn(modes, fastMode)) {
+      throw new Error('Invalid group')
+    }
+    ids.add(id)
+    return { name: clean(name) || '未命名分组', enabled, mode: modes[fastMode] }
+  })
+  const active = rows.filter(g => g.enabled)
+  let summary
+  if (!active.length) summary = rows.length ? 'Fast 无启用组' : 'Fast 无分组'
+  else if (active.length === 1) {
+    const { name, mode } = active[0]
+    const short = [...name].length > 10 ? [...name].slice(0,10).join('') + '…' : name
+    summary = short + ' ' + mode
+  } else {
+    const forced = groups.filter(g => g.enabled && (g.fastMode === 'enabled' || g.fastMode === 'ultrafast'))
+    summary = forced.length + '/' + active.length + ' 组强制加速'
+  }
+  const detail = rows.map(g => g.name + ' · ' + g.mode + (g.enabled ? '' : '（组已停用）')).join(' │ ')
+  return { rows, summary, detail }
+}
+
 function accountLabel(account) {
   const name = clean(account.name) || clean(account.email ?? '')
   if (name) return name.length > 80 ? name.slice(0, 79) + '…' : name

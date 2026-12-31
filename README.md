@@ -1,20 +1,21 @@
 # CPR 周额度
 
-在 Orca 桌面状态栏左侧按 Codex、Grok 分组展示周剩余额度。需要自己的 [CPR 周额度快照服务](https://github.com/huweiATgithub/codex-proxy-quota) 和该服务签发的专用只读令牌。推荐服务端 v0.2.0 或更新版本，以支持邮箱回退。
+在 Orca 桌面状态栏左侧按 Codex、Grok 分组展示周剩余额度，并在域名旁显示账号分组的 Fast 策略。需要自己的 [CPR 周额度快照服务](https://github.com/huweiATgithub/codex-proxy-quota) 和该服务签发的专用只读令牌。分组查询需要服务端插件 v0.3.0，建议先升级服务端。
 
 ## 安装与授权
 
-在运行 Orca 桌面窗口的机器上执行下列命令。使用 WSL 或远程工作区时，请在桌面宿主安装。
+使用 WSL 或远程工作区时，请在运行 Orca 桌面窗口的机器上安装。查看 Fast 策略需要客户端 v0.2.0 和服务端插件 v0.3.0。请按原安装方式升级，Git 安装与文件夹安装使用不同的插件身份，不共享令牌和编号。
+
+- 文件夹安装使用 `local.cpr-quota`。在项目根目录执行 `python3 package.py`，或从 [GitHub Releases](https://github.com/huweiATgithub/orca-cpr-quota/releases) 获取对应版本的安装包。解压 `cpr-quota-0.2.0.zip` 后，在包含 `cpr-quota` 文件夹的目录执行 `orca plugin install ./cpr-quota --json`。已有本地安装时，将包解压至原位置并执行 `orca plugin update local.cpr-quota --json`。
+- Git 安装以仓库所有者为发布者。确认 GitHub 上已有对应版本标签后执行以下命令。
 
 ```sh
-orca plugin install huweiATgithub/orca-cpr-quota@v0.1.5 --json
+orca plugin install huweiATgithub/orca-cpr-quota@v0.2.0 --json
 ```
-
-也可以下载 [Release](https://github.com/huweiATgithub/orca-cpr-quota/releases/tag/v0.1.5) 中的 `cpr-quota-0.1.5.zip`，解压后在包含 `cpr-quota` 文件夹的目录执行 `orca plugin install ./cpr-quota --json`。两种方式任选其一。Git 安装以仓库所有者为发布者，文件夹安装使用 `local.cpr-quota`，两者不共享令牌和编号。旧版本地用户建议继续使用文件夹安装，保留原配置。
 
 首次安装会返回 `approval_required`。核对来源和权限，再执行返回的带 `--approve` 和指纹的命令。在 Orca 设置的 Plugins 中确认插件系统与该插件已启用。
 
-插件使用 trusted-worker，在本机用户权限下运行 Node 代码。申请 `secrets:own` 保存连接配置，申请 `storage:own` 保存随机配置标识和各组账号 ID 的编号顺序。快照只留在内存中。插件只向你配置的 HTTPS 服务发送 `GET /v1/accounts/weekly-quota`，不跟随重定向。
+插件使用 trusted-worker，在本机用户权限下运行 Node 代码。申请 `secrets:own` 保存连接配置，申请 `storage:own` 保存随机配置标识和各组账号 ID 的编号顺序。快照只留在内存中。插件只向你配置的 HTTPS 服务发送 `GET /v1/accounts/weekly-quota` 和 `GET /v1/account-groups/fast-mode`，不跟随重定向。专用令牌可读取所有分组的 ID、名称、启用状态及策略，不能修改配置。
 
 ## 配置专用令牌
 
@@ -26,13 +27,16 @@ orca plugin install huweiATgithub/orca-cpr-quota@v0.1.5 --json
 
 ## 状态含义与限制
 
-底栏示例　周额度剩余　 Codex　 #1 82% 5天　 #2 46% 2天　 #3 12% 3小时　 Grok　 #1 68% 4天　 #2 0% 45分
+底栏示例　cpr.example.org · 2/3 组强制加速　 Codex　 #1 82% 5天　 #2 46% 2天　 #3 12% 3小时　 Grok　 #1 68% 4天　 #2 0% 45分
 
-每个账号依次显示组内编号、周剩余百分比与距重置时间。编号按本配置下首次出现顺序分配，账号消失后保留编号，返回乱序不影响编号。最多显示五项，超出时末项标出省略数量。
+首项显示所配置服务的域名，省略协议和端口。每个账号依次显示组内编号、周剩余百分比与距重置时间。编号按本配置下首次出现顺序分配，账号消失后保留编号，返回乱序不影响编号。最多显示五项，超出时末项标出省略数量。
 
+- 只有一个启用组时，域名旁显示组名和策略。有多个启用组时，显示强制 Fast 或 Ultrafast 的组数与启用组总数。停用组不计入。悬停查看各组，打开「CPR 连接设置」查看完整列表、服务地址和更新时间。
+- 策略包括跟随客户端、禁用加速、Fast 和 Ultrafast。分组停用与禁用加速是两个独立状态。分组配置不能证明某次请求实际使用了哪个档位。
+- 分组每分钟独立查询一次。失败时显示「Fast 未知」，依次等待 2、4、8 分钟后重试，之后保持 8 分钟。查询失败不清空周额度。任一接口返回 401 时停止全部查询并清空显示。
 - 悬停查看账号名、套餐、启用状态和凭据异常、本地重置时间。名称为空时优先显示邮箱，邮箱不写入插件配置或编号存储。两者均为空时显示品牌、稳定编号和「未命名」，ID 超过六位时附末六位。后续快照提供名称后自动改用名称。账号触顶时额外标注。低于 15% 显示警告色，耗尽显示危险色。已启用不保证可用，账号触顶标志也不代表某个具体窗口。
 - 剩余按 100 减去已用百分比向下取整，非零且不足 1% 显示为 `<1%`。缺失显示为 `—`，真实耗尽显示为 `0%`。重置时间已过时显示「待更新」，直到收到新窗口。
-- 启动且已配置或保存配置后请求一次。单个 worker 共用请求，成功后 5 分钟再查，倒计时每分钟本地更新。请求超时为 15 秒。网络等失败保留上次快照并标注过期，依次等待 10、20、40 分钟，之后保持 40 分钟，成功恢复正常间隔。
+- 周额度在启动且已配置或保存配置后请求一次。单个 worker 共用请求，成功后 5 分钟再查，倒计时每分钟本地更新。请求超时为 15 秒。网络等失败保留上次快照并标注过期，依次等待 10、20、40 分钟，之后保持 40 分钟，成功恢复正常间隔。
 - Orca 1.4.323 的状态栏声明与更新仅支持固定图标集，不含两款品牌图标。标题、品牌文字和账号各占一个原生项。左侧插件区最多占 35% 宽度，可横向滚动。原生提示折叠换行，用竖线分隔字段。
 
 ## 模拟验证

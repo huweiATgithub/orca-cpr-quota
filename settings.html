@@ -8,7 +8,11 @@
   h1 { font-size: 17px }
   input,button { box-sizing:border-box; width:100%; padding:7px; font:inherit; margin:5px 0 15px; border:1px solid GrayText; border-radius:6px }
   button { background:Highlight; color:HighlightText; cursor:pointer }
-
+  h2 { font-size:15px; margin:24px 0 0 }
+  #updated { margin:4px 0 10px; overflow-wrap:anywhere }
+  ul { list-style:none; padding:0; margin:0 }
+  li { display:flex; justify-content:space-between; gap:12px; padding:8px 0; border-top:1px solid color-mix(in srgb, CanvasText 15%, transparent); overflow-wrap:anywhere }
+  li strong { flex-shrink:0 }
 </style>
 <h1>CPR 连接设置</h1>
 <p>设置保存在 Orca 密钥库，连接后可直接关闭标签页，无需保存文件。只填写插件专用只读令牌，请勿使用 Client Key、管理员凭据或登录会话。</p>
@@ -16,17 +20,51 @@
 <label>专用只读令牌<input id="token" type="password" autocomplete="new-password" spellcheck="false"></label>
 <button disabled>保存并连接</button>
 <output role="status"></output>
+<section hidden>
+  <h2>分组 Fast 策略</h2>
+  <p id="updated"></p>
+  <ul></ul>
+</section>
 <script>
 const address = document.querySelector('#address')
 const token = document.querySelector('#token')
 const button = document.querySelector('button')
 const statusText = document.querySelector('output')
+const section = document.querySelector('section')
+const list = document.querySelector('ul')
+function showGroups(fast) {
+  section.hidden = !fast
+  list.replaceChildren()
+  if (!fast) return
+  const state = fast.error || (fast.rows.length ? new Date(fast.updated).toLocaleTimeString() + ' 更新' : '暂无分组')
+  document.querySelector('#updated').textContent = fast.address + ' · ' + state
+  for (const group of fast.rows ?? []) {
+    const row = document.createElement('li')
+    const name = document.createElement('span')
+    const mode = document.createElement('strong')
+    name.textContent = group.name + (group.enabled ? '' : '（组已停用）')
+    mode.textContent = group.mode
+    row.append(name, mode)
+    list.append(row)
+  }
+}
+async function readGroups() {
+  try {
+    showGroups(await orca.plugin.request('quota.groups'))
+  } catch {
+    list.replaceChildren()
+    section.hidden = false
+    document.querySelector('#updated').textContent = '无法读取分组策略'
+  }
+}
+orca.plugin.on('quota.groups', readGroups)
 async function request(name, input) {
   button.disabled = true
   try {
     const result = await orca.plugin.request(name, input)
     if ('address' in result) {
       address.value = result.address
+      void readGroups()
     }
     statusText.textContent = result.message
   } catch {
