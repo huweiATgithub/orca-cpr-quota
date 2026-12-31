@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "cpr-quota",
   "name": "CPR 周额度",
-  "version": "0.1.5",
-  "description": "按账号展示 Codex 和 Grok 的周剩余额度与重置时间。",
+  "version": "0.2.0",
+  "description": "按账号展示 Codex 和 Grok 的周剩余额度与重置时间，查看 CPR 分组的 Fast 策略。",
   "engines": { "orca": ">=1.4.300" },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -18,7 +18,7 @@
       "id": "configure", "title": "CPR 连接设置", "extension": ".cpr-quota-setup"
     }],
     "statusBarItems": [
-      { "id": "title", "alignment": "left", "text": "周额度剩余" },
+      { "id": "title", "alignment": "left", "text": "CPR" },
       { "id": "q1", "alignment": "left", "text": "…" },
       { "id": "q2", "alignment": "left", "text": "…" },
       { "id": "q3", "alignment": "left", "text": "…" },

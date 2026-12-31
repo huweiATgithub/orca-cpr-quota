@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { items, snapshot } from './quota.mjs'
+import { groupSnapshot, items, snapshot } from './quota.mjs'
 
 const key = 'weekly-v1'
 const unavailable = '系统密钥保护不可用'
@@ -14,12 +14,21 @@ function connection({ address, token }) {
 
 export default function activate(orca) {
   let current
+  let address = ''
   let writing = Promise.resolve()
 
-  function display(message, entries = [], error = '') {
-    const title = entries.length ? '周额度剩余' + (error ? ' · 过期' : '') : 'CPR · ' + message
+  function display(message, entries = [], error = '', fast) {
+    const host = address ? new URL(address).hostname : 'CPR'
+    const status = entries.length ? (error ? '额度过期' : '') : message
+    const suffix = [status, fast?.summary].filter(Boolean).map(s => ' · ' + s).join('')
+    // Orca limits the label to 64 characters. Keep the domain ending and status.
+    const room = 64 - suffix.length
+    const title = host.length > room ? '…' + host.slice(1 - room) : host
+    const detail = entries.length ? error || '周额度剩余' : message + ' · 命令面板 → CPR 连接设置'
+    const tooltip = [host + ' · ' + detail, fast?.detail].filter(Boolean).join(' │ ')
     const visible = [{
-      text: title, tooltip: entries.length ? error || title : title + ' · 命令面板 → CPR 连接设置', tone: error ? 'warning' : 'neutral'
+      text: title + suffix, tooltip: tooltip.length > 256 ? tooltip.slice(0,238) + '… 详见 CPR 连接设置' : tooltip,
+      tone: error || fast?.error ? 'warning' : 'neutral'
     }]
     for (const [i, entry] of entries.entries()) {
       const { brand, text, tooltip, tone } = entry
@@ -42,23 +51,51 @@ export default function activate(orca) {
     current = undefined
     if (old) {
       clearTimeout(old.timer)
+      clearTimeout(old.groupTimer)
       clearInterval(old.clock)
       old.controller.abort()
+      orca.panels.post('quota.groups')
     }
     return display(message)
   }
 
   function draw(s) {
-    display(s.error || (s.rows ? '暂无账号' : '更新中'), items(s.rows ?? [], Date.now(), s.error), s.error)
+    display(s.error || (s.rows ? '暂无账号' : '更新中'), items(s.rows ?? [], Date.now(), s.error), s.error, s.fast)
+  }
+
+  function read(s, path, signal) {
+    return fetch(s.address + path, {
+      headers: { Authorization: 'Bearer ' + s.token },
+      credentials: 'omit', redirect: 'error', signal
+    })
+  }
+
+  async function refreshGroups(s) {
+    const signal = AbortSignal.any([s.controller.signal, AbortSignal.timeout(15000)])
+    try {
+      const response = await read(s, '/v1/account-groups/fast-mode', signal)
+      if (s !== current) return
+      if (response.status === 401) return stop(unauthorized)
+      if (response.status !== 200) throw new Error('HTTP')
+      const next = groupSnapshot(await response.json())
+      if (s !== current) return
+      s.fast = { ...next, address: s.address, updated: Date.now() }
+      s.groupFailures = 0
+    } catch {
+      if (s !== current) return
+      s.groupFailures++
+      const error = signal.aborted ? '分组查询超时' : '无法读取分组策略'
+      s.fast = { address: s.address, error, summary: 'Fast 未知', detail: error }
+    }
+    orca.panels.post('quota.groups')
+    draw(s)
+    s.groupTimer = setTimeout(() => refreshGroups(s), 60000 * 2 ** Math.min(3, s.groupFailures))
   }
 
   async function refresh(s) {
     const signal = AbortSignal.any([s.controller.signal, AbortSignal.timeout(15000)])
     try {
-      const response = await fetch(s.address + '/v1/accounts/weekly-quota', {
-        headers: { Authorization: 'Bearer ' + s.token },
-        credentials: 'omit', redirect: 'error', signal
-      })
+      const response = await read(s, '/v1/accounts/weekly-quota', signal)
       if (s !== current) return
       if (response.status === 401) {
         await stop(unauthorized)
@@ -85,9 +122,10 @@ export default function activate(orca) {
     const stored = await orca.storage.get('numbers')
     const numbers = stored && stored.scope === config.scope ?
       { openai: stored.openai, xai: stored.xai } : { openai: [], xai: [] }
-    const s = current = { ...config, numbers, controller: new AbortController(), failures: 0 }
+    const s = current = { ...config, numbers, controller: new AbortController(), failures: 0, groupFailures: 0 }
     s.clock = setInterval(() => draw(s), 60000)
     void refresh(s)
+    void refreshGroups(s)
   }
 
   async function protectedStore() {
@@ -95,7 +133,6 @@ export default function activate(orca) {
     if (protection.status !== 'os-keyring') throw new Error('Unavailable')
   }
 
-  let address = ''
   async function init() {
     await protectedStore()
     const saved = await orca.secrets.get(key)
@@ -108,6 +145,13 @@ export default function activate(orca) {
 
   // Serialize startup and edits across all open panels. Keep address and token atomic.
   let queue = init().catch(() => stop('密钥保护或存储不可用'))
+  // Notify without broadcasting a potentially large list to every settings tab.
+  orca.panels.handle('quota.groups', () => {
+    const fast = current?.fast
+    if (!fast) return null
+    return fast.error ? { address: fast.address, error: fast.error } :
+      { address: fast.address, updated: fast.updated, rows: fast.rows }
+  })
   orca.panels.handle('quota.settings', async () => {
     await queue
     try {

@@ -6,3 +6,12 @@ export function fixture(now) {
       resetAtMs: now+[7500,2940,200,6180,45][i]*60000 }
   })) }
 }
+
+export function groups() {
+  return { groups: [
+    { id:'g1', name:'开发组', enabled:true, fastMode:'enabled' },
+    { id:'g2', name:'评审组', enabled:true, fastMode:'default' },
+    { id:'g3', name:'实验组', enabled:true, fastMode:'ultrafast' },
+    { id:'g4', name:'备用组', enabled:false, fastMode:'disabled' }
+  ] }
+}
